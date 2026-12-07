@@ -1,5 +1,5 @@
 resource "kubernetes_config_map" "git_askpass" {
-  count = var.git_provider == "azuredevops" ? 1 : 0
+  count = var.git_provider == "azuredevops" && var.argocd_installation_mode == "helm" ? 1 : 0
 
   metadata {
     name      = "argocd-git-askpass"
@@ -24,6 +24,8 @@ resource "kubernetes_config_map" "git_askpass" {
 }
 
 resource "helm_release" "argocd" {
+  count = var.argocd_installation_mode == "helm" ? 1 : 0
+
   name       = local.argocd_helm_release_name
   repository = "https://argoproj.github.io/argo-helm"
   chart      = "argo-cd"
@@ -53,4 +55,10 @@ resource "helm_release" "argocd" {
     # revert Argo CD's self-managed configuration on subsequent applies.
     ignore_changes = [values]
   }
+
+}
+
+moved {
+  from = helm_release.argocd
+  to   = helm_release.argocd[0]
 }

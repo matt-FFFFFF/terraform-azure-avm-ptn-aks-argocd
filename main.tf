@@ -111,12 +111,18 @@ resource "kubernetes_secret" "argocd_repo_creds" {
     }
   }
 
-  data = {
-    type     = "git"
-    url      = local.repo_creds_url
-    username = "x-access-token"
-    password = ""
-  }
+  data = merge(
+    {
+      type = "git"
+      url  = local.repo_creds_url
+    },
+    var.argocd_installation_mode == "managed_extension" ? {
+      useAzureWorkloadIdentity = "true"
+      } : {
+      username = "x-access-token"
+      password = ""
+    }
+  )
 
   lifecycle {
     ignore_changes = [

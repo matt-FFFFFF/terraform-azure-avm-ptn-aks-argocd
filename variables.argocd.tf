@@ -1,3 +1,50 @@
+variable "argocd_installation_mode" {
+  type        = string
+  default     = "helm"
+  nullable    = false
+  description = "Installation owner: helm (existing self-managed behavior) or managed_extension (Azure Microsoft.ArgoCD). Changing modes is not an in-place migration; follow the migration guidance in README.md."
+
+  validation {
+    condition     = contains(["helm", "managed_extension"], var.argocd_installation_mode)
+    error_message = "argocd_installation_mode must be \"helm\" or \"managed_extension\"."
+  }
+}
+
+variable "aks_resource_id" {
+  type        = string
+  default     = null
+  description = "The existing managed-identity AKS cluster resource ID. Required in managed_extension mode."
+
+  validation {
+    condition     = var.aks_resource_id == null || can(regex("(?i)^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\\.ContainerService/managedClusters/[^/]+$", var.aks_resource_id))
+    error_message = "aks_resource_id must identify an AKS managed cluster."
+  }
+}
+
+variable "argocd_extension_configuration_settings" {
+  type        = map(string)
+  default     = {}
+  nullable    = false
+  description = <<DESCRIPTION
+Non-secret Azure extension settings in Helm --set notation; escape literal dots
+in key names (for example, configs.cm.oidc\\.config). Only used in
+managed_extension mode. Azure owns Argo CD configuration and upgrades.
+Redis HA defaults to enabled (requires at least four nodes); set
+"redis-ha.enabled" = "false" for smaller test clusters.
+The module reserves the repo-server service account name, Azure DevOps workload
+identity wiring, Application namespace, and server service type.
+Do not put secrets in this map: these settings are stored in Terraform state.
+DESCRIPTION
+
+  validation {
+    condition = alltrue([
+      for key in keys(var.argocd_extension_configuration_settings) :
+      !startswith(key, "extraObjects") && !startswith(key, "fullnameOverride") && !startswith(key, "nameOverride")
+    ])
+    error_message = "Use the platform-root Application for workloads; extraObjects and chart name overrides are not supported in managed_extension mode."
+  }
+}
+
 variable "argocd_namespace" {
   type        = string
   default     = "argocd"

@@ -1,11 +1,15 @@
 <!-- BEGIN_TF_DOCS -->
 # terraform-azure-avm-ptn-aks-argocd
 
-This module bootstraps Argo CD on an existing AKS cluster and configures it to
+By default, this module bootstraps Argo CD on an existing AKS cluster and configures it to
 self-manage from a platform-gitops repository, using either **Azure DevOps** or
 **GitHub** for Git hosting. Authentication is handled via workload identity
 federation (Azure DevOps) or native GitHub App auth (GitHub) — no static secrets
 in either case.
+
+Alternatively, opt into the Azure-managed Argo CD cluster extension. In that
+mode Azure owns Argo CD configuration and upgrades, while your platform GitOps
+repository continues to manage workloads.
 
 ## Purpose
 
@@ -20,6 +24,93 @@ AKS deployment pattern:
   After first sync, Argo CD manages itself and all cluster components.
 
 ## What This Module Creates
+
+### Optional Azure-managed Argo CD extension
+
+Helm remains the default. To install the Azure-managed `Microsoft.ArgoCD`
+cluster extension on AKS instead, set these inputs on your module:
+
+```hcl
+argocd_installation_mode = "managed_extension"
+aks_resource_id         = "/subscriptions/<subscription-id>/resourceGroups/<resource-group>/providers/Microsoft.ContainerService/managedClusters/<cluster-name>"
+
+argocd_extension_configuration_settings = {
+  "redis-ha.enabled" = "false" # Small test clusters only; production defaults to HA.
+  "configs.cm.url"   = "https://argocd.example.com"
+}
+```
+
+This is a cluster extension, not an AKS `addon_profile`. Azure owns the Argo CD
+installation, upgrades, and configuration. Terraform creates the extension
+and a separate `platform-root` Application; it does not create a Helm release
+or a Git askpass script in this mode. Azure DevOps uses native Argo CD Azure
+Workload Identity authentication with the existing repo-server identity and
+federated credential. GitHub continues to use native GitHub App credentials.
+`argocd_additional_helm_values` must be empty; configure Argo CD through
+`argocd_extension_configuration_settings` instead. `argocd_helm_version`
+only applies to Helm mode. Helm release outputs are null in extension mode;
+use `argocd_extension_id` for the Azure resource ID.
+
+**Configuration ownership:** Do not deploy an Argo CD self-management
+Application or directly edit extension-managed Argo CD ConfigMaps. The root
+Application excludes `argocd-self-manage.yaml` from the example platform repo.
+Remove any differently named self-management Applications from your own
+bootstrap path as well. Move the example's SSO/RBAC settings into the extension
+configuration API (escape literal dots in keys, such as
+`"configs.cm.oidc\\.config"`). No SSO configuration is installed automatically.
+Do not place secrets in the non-secret settings map.
+
+**Prerequisites:** Use an existing managed-identity AKS cluster in a supported
+public region, with OIDC and Workload Identity enabled for Azure DevOps access.
+Register `Microsoft.Kubernetes`, `Microsoft.ContainerService`, and
+`Microsoft.KubernetesConfiguration`. The deployment identity needs extension
+write permissions and access to the Kubernetes API. Allow the repository and
+Azure extension endpoints through cluster egress rules. Default Redis HA
+requires at least four nodes.
+
+**Fresh-cluster bootstrap:** The Kubernetes provider needs the Argo CD CRD at
+plan time. Install the extension first, then plan/apply the entire module
+(adjust the module address to match your configuration):
+
+```bash
+terraform init
+terraform apply -target=module.aks_argocd_bootstrap.azapi_resource.argocd_extension
+kubectl wait --for=condition=Established crd/applications.argoproj.io --timeout=120s
+terraform plan -out=tfplan
+terraform apply tfplan
+kubectl get application platform-root -n argocd
+```
+
+The targeted apply is only for initial CRD installation; subsequent changes
+use normal full plans/applies. Review each plan before approval.
+
+**Migration warning:** Do not switch `argocd_installation_mode` on an existing
+installation and apply blindly. This would remove the Terraform Helm release,
+not safely migrate running controllers. Inventory and back up Applications,
+ApplicationSets, AppProjects, repository/cluster secrets, and configuration;
+disable the old self-management Application without cascading deletion,
+then follow Microsoft's staged migration procedure. Avoid running two active
+controllers against the same applications. This module does not automate
+in-place migration. Existing Helm users retain their resource address through
+a Terraform `moved` block.
+
+See Microsoft's [installation and migration tutorial](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/tutorial-use-gitops-argocd)
+and [extension management guidance](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/how-to-manage-gitops-argo-cd-extension).
+
+### Validation
+
+```bash
+terraform init -backend=false
+terraform validate
+ARM_SUBSCRIPTION_ID="<permitted-subscription-id>" terraform test -filter=tests/argocd_installation.tftest.hcl
+```
+
+The tests plan mocked infrastructure and do not deploy resources. Terraform's
+mock providers do not yet support the AzureRM ephemeral secret type, so the
+inactive AzureRM provider requires an authenticated Azure session and an
+explicit subscription. Provider auto-registration is disabled in the tests.
+Live extension provisioning and application sync must be verified separately
+on an approved AKS cluster.
 
 | Resource | Purpose |
 |---|---|
@@ -356,11 +447,16 @@ No modules.
 
 The following resources are used by this module:
 
+- [azapi_resource.argocd_extension](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) (resource)
 - [azapi_resource.argocd_repo_federated_credential](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) (resource)
 - [azapi_resource.eso_federated_credential](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) (resource)
+- [azapi_resource.external_dns_federated_credential](https://registry.terraform.io/providers/Azure/azapi/latest/docs/resources/resource) (resource)
 - [helm_release.argocd](https://registry.terraform.io/providers/hashicorp/helm/latest/docs/resources/release) (resource)
+- [kubernetes_config_map.external_dns_azure_config](https://registry.terraform.io/providers/hashicorp/kubernetes/latest/docs/resources/config_map) (resource)
 - [kubernetes_config_map.git_askpass](https://registry.terraform.io/providers/hashicorp/kubernetes/latest/docs/resources/config_map) (resource)
+- [kubernetes_manifest.platform_root](https://registry.terraform.io/providers/hashicorp/kubernetes/latest/docs/resources/manifest) (resource)
 - [kubernetes_namespace.argocd](https://registry.terraform.io/providers/hashicorp/kubernetes/latest/docs/resources/namespace) (resource)
+- [kubernetes_namespace.external_dns](https://registry.terraform.io/providers/hashicorp/kubernetes/latest/docs/resources/namespace) (resource)
 - [kubernetes_secret.argocd_repo_creds](https://registry.terraform.io/providers/hashicorp/kubernetes/latest/docs/resources/secret) (resource)
 - [kubernetes_secret.platform_identity](https://registry.terraform.io/providers/hashicorp/kubernetes/latest/docs/resources/secret) (resource)
 - [kubernetes_secret_v1.argocd_repo_creds_github](https://registry.terraform.io/providers/hashicorp/kubernetes/latest/docs/resources/secret_v1) (resource)
@@ -399,6 +495,43 @@ exist before ESO pods can authenticate. This module creates it because the
 service account name is deterministic from the ESO Helm chart conventions.
 
 Example: `/subscriptions/.../resourceGroups/.../providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-eso`
+
+Type: `string`
+
+### <a name="input_external_dns_identity_client_id"></a> [external\_dns\_identity\_client\_id](#input\_external\_dns\_identity\_client\_id)
+
+Description: The client ID of the managed identity used by ExternalDNS to manage records  
+in Azure DNS. The identity must have the DNS Zone Contributor role on the  
+target Azure DNS zone. Written to the platform-identity Kubernetes secret  
+so that the ExternalDNS ArgoCD Application can reference it.
+
+Type: `string`
+
+### <a name="input_external_dns_identity_resource_id"></a> [external\_dns\_identity\_resource\_id](#input\_external\_dns\_identity\_resource\_id)
+
+Description: The Azure resource ID of the managed identity used by ExternalDNS. This is  
+the parent resource for the federated identity credential that this module  
+creates. The federated credential binds this identity to the ExternalDNS  
+controller Kubernetes service account, enabling workload identity  
+authentication to Azure DNS.
+
+Example: `/subscriptions/.../resourceGroups/.../providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-external-dns`
+
+Type: `string`
+
+### <a name="input_external_dns_resource_group"></a> [external\_dns\_resource\_group](#input\_external\_dns\_resource\_group)
+
+Description: The name of the Azure resource group containing the DNS zone that ExternalDNS  
+manages. Written to the external-dns azure-config ConfigMap so the Azure  
+provider can locate the DNS zone.
+
+Type: `string`
+
+### <a name="input_external_dns_subscription_id"></a> [external\_dns\_subscription\_id](#input\_external\_dns\_subscription\_id)
+
+Description: The Azure subscription ID containing the DNS zone that ExternalDNS manages.  
+Written to the external-dns azure-config ConfigMap so the Azure provider  
+can locate the DNS zone.
 
 Type: `string`
 
@@ -448,6 +581,14 @@ Type: `string`
 
 The following input variables are optional (have default values):
 
+### <a name="input_aks_resource_id"></a> [aks\_resource\_id](#input\_aks\_resource\_id)
+
+Description: The existing managed-identity AKS cluster resource ID. Required in managed\_extension mode.
+
+Type: `string`
+
+Default: `null`
+
 ### <a name="input_argocd_additional_helm_values"></a> [argocd\_additional\_helm\_values](#input\_argocd\_additional\_helm\_values)
 
 Description: Additional Helm values to pass to the Argo CD chart as a list of YAML strings.  
@@ -470,6 +611,21 @@ Type: `list(string)`
 
 Default: `[]`
 
+### <a name="input_argocd_extension_configuration_settings"></a> [argocd\_extension\_configuration\_settings](#input\_argocd\_extension\_configuration\_settings)
+
+Description: Non-secret Azure extension settings in Helm --set notation; escape literal dots  
+in key names (for example, configs.cm.oidc\\.config). Only used in  
+managed\_extension mode. Azure owns Argo CD configuration and upgrades.  
+Redis HA defaults to enabled (requires at least four nodes); set
+"redis-ha.enabled" = "false" for smaller test clusters.  
+The module reserves the repo-server service account name, Azure DevOps workload  
+identity wiring, Application namespace, and server service type.  
+Do not put secrets in this map: these settings are stored in Terraform state.
+
+Type: `map(string)`
+
+Default: `{}`
+
 ### <a name="input_argocd_helm_version"></a> [argocd\_helm\_version](#input\_argocd\_helm\_version)
 
 Description: The version of the Argo CD Helm chart to install. This is the chart version,  
@@ -478,7 +634,15 @@ for available versions.
 
 Type: `string`
 
-Default: `"7.8.8"`
+Default: `"9.5.0"`
+
+### <a name="input_argocd_installation_mode"></a> [argocd\_installation\_mode](#input\_argocd\_installation\_mode)
+
+Description: Installation owner: helm (existing self-managed behavior) or managed\_extension (Azure Microsoft.ArgoCD). Changing modes is not an in-place migration; follow the migration guidance in README.md.
+
+Type: `string`
+
+Default: `"helm"`
 
 ### <a name="input_argocd_namespace"></a> [argocd\_namespace](#input\_argocd\_namespace)
 
@@ -577,6 +741,28 @@ Type: `string`
 
 Default: `"external-secrets"`
 
+### <a name="input_external_dns_namespace"></a> [external\_dns\_namespace](#input\_external\_dns\_namespace)
+
+Description: The Kubernetes namespace where ExternalDNS will be deployed by Argo CD.  
+Must match the destination namespace in the ExternalDNS Application manifest  
+in the platform-gitops repo. Used to construct the federated identity  
+credential subject.
+
+Type: `string`
+
+Default: `"external-dns"`
+
+### <a name="input_external_dns_service_account_name"></a> [external\_dns\_service\_account\_name](#input\_external\_dns\_service\_account\_name)
+
+Description: The name of the Kubernetes service account created by the ExternalDNS Helm  
+chart. Must match the service account name that the Helm chart creates,  
+which defaults to the release name. Used to construct the federated identity  
+credential subject.
+
+Type: `string`
+
+Default: `"external-dns"`
+
 ### <a name="input_github_app_id"></a> [github\_app\_id](#input\_github\_app\_id)
 
 Description: The GitHub App ID for ArgoCD repository access. Required when git\_provider = "github".
@@ -653,6 +839,10 @@ Default: `"main"`
 
 The following outputs are exported:
 
+### <a name="output_argocd_extension_id"></a> [argocd\_extension\_id](#output\_argocd\_extension\_id)
+
+Description: The Azure resource ID of the managed Argo CD extension. Null in helm mode.
+
 ### <a name="output_argocd_namespace"></a> [argocd\_namespace](#output\_argocd\_namespace)
 
 Description: The Kubernetes namespace where Argo CD is installed.
@@ -683,17 +873,27 @@ Description: The name of the Kubernetes service account that the ESO federated i
 credential is bound to. The ESO Helm chart must create a service account  
 with this exact name for workload identity to function.
 
+### <a name="output_external_dns_federated_credential_id"></a> [external\_dns\_federated\_credential\_id](#output\_external\_dns\_federated\_credential\_id)
+
+Description: The Azure resource ID of the federated identity credential for ExternalDNS.
+
+### <a name="output_external_dns_service_account_name"></a> [external\_dns\_service\_account\_name](#output\_external\_dns\_service\_account\_name)
+
+Description: The name of the Kubernetes service account that the ExternalDNS federated  
+identity credential is bound to. The ExternalDNS Helm chart must create a  
+service account with this exact name for workload identity to function.
+
 ### <a name="output_git_provider"></a> [git\_provider](#output\_git\_provider)
 
 Description: The Git hosting provider selected for this deployment.
 
 ### <a name="output_helm_release_name"></a> [helm\_release\_name](#output\_helm\_release\_name)
 
-Description: The name of the Argo CD Helm release.
+Description: The name of the Terraform-managed Argo CD Helm release. Null in managed\_extension mode.
 
 ### <a name="output_helm_release_version"></a> [helm\_release\_version](#output\_helm\_release\_version)
 
-Description: The version of the Argo CD Helm chart that was deployed.
+Description: The version of the Terraform-managed Argo CD Helm chart. Null in managed\_extension mode.
 
 ### <a name="output_platform_identity_secret_name"></a> [platform\_identity\_secret\_name](#output\_platform\_identity\_secret\_name)
 
