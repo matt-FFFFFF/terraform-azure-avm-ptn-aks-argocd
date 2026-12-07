@@ -28,13 +28,18 @@ output "repo_creds_url" {
 }
 
 output "helm_release_name" {
-  value       = helm_release.argocd.name
-  description = "The name of the Argo CD Helm release."
+  value       = var.argocd_installation_mode == "helm" ? helm_release.argocd[0].name : null
+  description = "The name of the Terraform-managed Argo CD Helm release. Null in managed_extension mode."
 }
 
 output "helm_release_version" {
-  value       = helm_release.argocd.version
-  description = "The version of the Argo CD Helm chart that was deployed."
+  value       = var.argocd_installation_mode == "helm" ? helm_release.argocd[0].version : null
+  description = "The version of the Terraform-managed Argo CD Helm chart. Null in managed_extension mode."
+}
+
+output "argocd_extension_id" {
+  value       = var.argocd_installation_mode == "managed_extension" ? azapi_resource.argocd_extension[0].id : null
+  description = "The Azure resource ID of the managed Argo CD extension. Null in helm mode."
 }
 
 output "argocd_repo_server_service_account" {

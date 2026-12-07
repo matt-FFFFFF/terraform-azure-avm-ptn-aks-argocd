@@ -1,5 +1,8 @@
 # Sync Wave 3: Argo CD Self-Management
 #
+# Helm installation mode only. Azure-managed extension mode excludes this
+# file; configure Argo CD through the extension API instead.
+#
 # Causes Argo CD to manage its own Helm release. After the initial Terraform
 # bootstrap, this Application "adopts" the existing Argo CD installation so
 # that all further configuration changes are made via Git. The Terraform

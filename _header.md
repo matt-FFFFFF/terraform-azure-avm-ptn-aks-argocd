@@ -1,10 +1,14 @@
 # terraform-azure-avm-ptn-aks-argocd
 
-This module bootstraps Argo CD on an existing AKS cluster and configures it to
+By default, this module bootstraps Argo CD on an existing AKS cluster and configures it to
 self-manage from a platform-gitops repository, using either **Azure DevOps** or
 **GitHub** for Git hosting. Authentication is handled via workload identity
 federation (Azure DevOps) or native GitHub App auth (GitHub) — no static secrets
 in either case.
+
+Alternatively, opt into the Azure-managed Argo CD cluster extension. In that
+mode Azure owns Argo CD configuration and upgrades, while your platform GitOps
+repository continues to manage workloads.
 
 ## Purpose
 
@@ -19,6 +23,93 @@ AKS deployment pattern:
   After first sync, Argo CD manages itself and all cluster components.
 
 ## What This Module Creates
+
+### Optional Azure-managed Argo CD extension
+
+Helm remains the default. To install the Azure-managed `Microsoft.ArgoCD`
+cluster extension on AKS instead, set these inputs on your module:
+
+```hcl
+argocd_installation_mode = "managed_extension"
+aks_resource_id         = "/subscriptions/<subscription-id>/resourceGroups/<resource-group>/providers/Microsoft.ContainerService/managedClusters/<cluster-name>"
+
+argocd_extension_configuration_settings = {
+  "redis-ha.enabled" = "false" # Small test clusters only; production defaults to HA.
+  "configs.cm.url"   = "https://argocd.example.com"
+}
+```
+
+This is a cluster extension, not an AKS `addon_profile`. Azure owns the Argo CD
+installation, upgrades, and configuration. Terraform creates the extension
+and a separate `platform-root` Application; it does not create a Helm release
+or a Git askpass script in this mode. Azure DevOps uses native Argo CD Azure
+Workload Identity authentication with the existing repo-server identity and
+federated credential. GitHub continues to use native GitHub App credentials.
+`argocd_additional_helm_values` must be empty; configure Argo CD through
+`argocd_extension_configuration_settings` instead. `argocd_helm_version`
+only applies to Helm mode. Helm release outputs are null in extension mode;
+use `argocd_extension_id` for the Azure resource ID.
+
+**Configuration ownership:** Do not deploy an Argo CD self-management
+Application or directly edit extension-managed Argo CD ConfigMaps. The root
+Application excludes `argocd-self-manage.yaml` from the example platform repo.
+Remove any differently named self-management Applications from your own
+bootstrap path as well. Move the example's SSO/RBAC settings into the extension
+configuration API (escape literal dots in keys, such as
+`"configs.cm.oidc\\.config"`). No SSO configuration is installed automatically.
+Do not place secrets in the non-secret settings map.
+
+**Prerequisites:** Use an existing managed-identity AKS cluster in a supported
+public region, with OIDC and Workload Identity enabled for Azure DevOps access.
+Register `Microsoft.Kubernetes`, `Microsoft.ContainerService`, and
+`Microsoft.KubernetesConfiguration`. The deployment identity needs extension
+write permissions and access to the Kubernetes API. Allow the repository and
+Azure extension endpoints through cluster egress rules. Default Redis HA
+requires at least four nodes.
+
+**Fresh-cluster bootstrap:** The Kubernetes provider needs the Argo CD CRD at
+plan time. Install the extension first, then plan/apply the entire module
+(adjust the module address to match your configuration):
+
+```bash
+terraform init
+terraform apply -target=module.aks_argocd_bootstrap.azapi_resource.argocd_extension
+kubectl wait --for=condition=Established crd/applications.argoproj.io --timeout=120s
+terraform plan -out=tfplan
+terraform apply tfplan
+kubectl get application platform-root -n argocd
+```
+
+The targeted apply is only for initial CRD installation; subsequent changes
+use normal full plans/applies. Review each plan before approval.
+
+**Migration warning:** Do not switch `argocd_installation_mode` on an existing
+installation and apply blindly. This would remove the Terraform Helm release,
+not safely migrate running controllers. Inventory and back up Applications,
+ApplicationSets, AppProjects, repository/cluster secrets, and configuration;
+disable the old self-management Application without cascading deletion,
+then follow Microsoft's staged migration procedure. Avoid running two active
+controllers against the same applications. This module does not automate
+in-place migration. Existing Helm users retain their resource address through
+a Terraform `moved` block.
+
+See Microsoft's [installation and migration tutorial](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/tutorial-use-gitops-argocd)
+and [extension management guidance](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/how-to-manage-gitops-argo-cd-extension).
+
+### Validation
+
+```bash
+terraform init -backend=false
+terraform validate
+ARM_SUBSCRIPTION_ID="<permitted-subscription-id>" terraform test -filter=tests/argocd_installation.tftest.hcl
+```
+
+The tests plan mocked infrastructure and do not deploy resources. Terraform's
+mock providers do not yet support the AzureRM ephemeral secret type, so the
+inactive AzureRM provider requires an authenticated Azure session and an
+explicit subscription. Provider auto-registration is disabled in the tests.
+Live extension provisioning and application sync must be verified separately
+on an approved AKS cluster.
 
 | Resource | Purpose |
 |---|---|
